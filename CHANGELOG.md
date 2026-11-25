@@ -1,5 +1,23 @@
 # Changelog
 
+## [5.10.0] — 2026-11-25
+
+### Added
+- Added Tubbo.lol and Olrite.lol as selectable media-upload providers alongside the existing Kappa.lol provider.
+- Added a dedicated hosting selector in general settings. The selection applies only to new uploads; existing gallery links are unchanged.
+- Tubbo.lol uploads use its documented `/upload` endpoint and `image` multipart field (100 MiB service limit).
+- Olrite.lol uploads use its documented `/api/upload` endpoint and `file` multipart field. The script requests permanent preservation with `X-Olrite-Preserve: true`, enforces the 50 MB preserved-upload limit, and validates the documented supported formats.
+- Added settings-schema migration for the new provider preference. Existing installations retain Kappa.lol as the default until the user chooses another provider.
+
+### Compatibility
+- Tubbo.lol and Olrite.lol are used only when explicitly selected. Failed uploads do not trigger automatic switching to another provider.
+- The existing Kappa.lol upload path and its pre-existing Segs.lol fallback remain unchanged.
+- Olrite.lol links are stored without adding a filename extension to the service URL.
+
+### Verification
+- Full userscript JavaScript syntax parsed successfully after the changes.
+- Live uploads and browser playback from Tubbo.lol and Olrite.lol were not tested in this environment.
+
 ## [5.9.95] — 2026-11-07
 
 ### Fixed
