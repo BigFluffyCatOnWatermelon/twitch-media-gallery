@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Twitch GIF Gallery + Kappa.lol
+// @name         Twitch Media Gallery
 // @namespace    https://github.com/BigFluffyCatOnWatermelon/twitch-media-gallery
-// @version      5.9.99
+// @version      5.10.0
 // @description  Stream media gallery for Twitch, w.tv, Kick and VK Video Live with Telegram post import, HD imports, FFmpeg conversion and Gist gallery sync.
 // @updateURL    https://raw.githubusercontent.com/BigFluffyCatOnWatermelon/twitch-media-gallery/main/twitch-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/BigFluffyCatOnWatermelon/twitch-media-gallery/main/twitch-helper.user.js
@@ -20,6 +20,8 @@
 // @grant        GM_xmlhttpRequest
 // @connect      kappa.lol
 // @connect      segs.lol
+// @connect      tubbo.lol
+// @connect      olrite.lol
 // @connect      api.github.com
 // @connect      gist.githubusercontent.com
 // @connect      7tv.io
@@ -39,7 +41,7 @@
 
   // Shared fallback for preview callbacks that may outlive the editor's local scope.
   let videoReverseDisplayTime = null;
-  const APP_VERSION = '5.9.99';
+  const APP_VERSION = '5.10.0';
   const VERSION = 25;
   const DEFAULT_MAX_WIDTH = 500;
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
@@ -49,6 +51,9 @@
   const SYNC_FILENAME = 'twitch-gif-gallery.json';
   const KAPPA_UPLOAD_URL = 'https://kappa.lol/api/upload';
   const KAPPA_UPLOAD_MIRROR_URL = 'https://segs.lol/api/upload';
+  const TUBBO_UPLOAD_URL = 'https://tubbo.lol/upload';
+  const OLRITE_UPLOAD_URL = 'https://olrite.lol/api/upload';
+  const OLRITE_PRESERVED_MAX_BYTES = 50 * 1024 * 1024;
   const GITHUB_API = 'https://api.github.com';
   const FFMPEG_CORE_VERSION = '0.12.10';
   const FFMPEG_CORE_BASE_URL = `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${FFMPEG_CORE_VERSION}/dist/umd`;
@@ -65,7 +70,7 @@
   const SHARED_MEDIA_ENTRY_PREFIX = 'twgif_gallery_shared_media_v1:';
   const SHARED_MEDIA_CACHE_MAX_BYTES = 24 * 1024 * 1024;
   const SHARED_MEDIA_CACHE_MAX_ENTRY_BYTES = 6 * 1024 * 1024;
-  const SETTINGS_SCHEMA_VERSION = 10;
+  const SETTINGS_SCHEMA_VERSION = 11;
   const COMPRESS_ENABLED_KEY = 'twgif_compress_enabled_v1';
   const MEDIA_EDITOR_ENABLED_KEY = 'twgif_media_editor_enabled_v1';
 
@@ -176,7 +181,8 @@
     gistToken: '',
     gistId: '',
     debug: false,
-    sendCounterScope: 'channel'
+    sendCounterScope: 'channel',
+    uploadProvider: 'kappa'
   });
 
   function normalizeCompressionSettings(value = {}, fallback = DEFAULT_CONFIG().compression) {
@@ -498,6 +504,7 @@
       gistId: String(raw.gistId || legacy.gistId || '').trim(),
       debug: Boolean(raw.debug),
       sendCounterScope: raw.sendCounterScope === 'global' ? 'global' : 'channel',
+      uploadProvider: ['kappa', 'tubbo', 'olrite'].includes(String(raw.uploadProvider)) ? String(raw.uploadProvider) : defaults.uploadProvider,
       settingsSchemaVersion: SETTINGS_SCHEMA_VERSION
     };
     if (previousSchemaVersion < SETTINGS_SCHEMA_VERSION) {
@@ -544,6 +551,8 @@
       gistId: String(next.gistId ?? current.gistId).trim(),
       debug: Boolean(next.debug ?? current.debug),
       sendCounterScope: (next.sendCounterScope ?? current.sendCounterScope) === 'global' ? 'global' : 'channel',
+      uploadProvider: ['kappa', 'tubbo', 'olrite'].includes(String(next.uploadProvider ?? current.uploadProvider))
+        ? String(next.uploadProvider ?? current.uploadProvider) : current.uploadProvider,
       settingsSchemaVersion: SETTINGS_SCHEMA_VERSION
     };
     GM_setValue(CONFIG_KEY, config);
@@ -1689,13 +1698,13 @@
     return 'image';
   }
 
-  function normalizeKappaLink(data, fallbackMime, fallbackName, baseUrl = KAPPA_UPLOAD_URL) {
+  function normalizeKappaLink(data, fallbackMime, fallbackName, baseUrl = KAPPA_UPLOAD_URL, appendExtension = true) {
     const raw = String(data.link || data.url || '').trim();
     if (!raw) throw new Error('Сервис загрузки не вернул ссылку на файл.');
     let url;
     try { url = new URL(raw, baseUrl); }
     catch (_) { throw new Error('Сервис загрузки вернул некорректную ссылку.'); }
-    const allowedHosts = ['kappa.lol', 'segs.lol', 'gachi.gay', 'plink.kappa.lol'];
+    const allowedHosts = ['kappa.lol', 'segs.lol', 'gachi.gay', 'plink.kappa.lol', 'tubbo.lol', 'olrite.lol'];
     if (!allowedHosts.includes(url.hostname.toLowerCase())) {
       throw new Error('Сервис загрузки вернул ссылку с неизвестного домена.');
     }
@@ -1704,7 +1713,7 @@
     }
     let ext = String(data.ext || getExtension(data.type || fallbackMime, fallbackName)).trim();
     if (ext && !ext.startsWith('.')) ext = '.' + ext;
-    if (ext && !url.pathname.toLowerCase().endsWith(ext.toLowerCase())) url.pathname += ext;
+    if (appendExtension && ext && !url.pathname.toLowerCase().endsWith(ext.toLowerCase())) url.pathname += ext;
     url.protocol = 'https:';
     url.port = '';
     return url.toString();
@@ -1790,6 +1799,87 @@
     }
 
     throw lastError || new Error('Не удалось загрузить файл на kappa.lol или резервный сервер.');
+  }
+
+  function getUploadProviderLabel(provider = loadConfig().uploadProvider) {
+    return ({
+      kappa: 'Kappa.lol',
+      tubbo: 'Tubbo.lol',
+      olrite: 'Olrite.lol'
+    })[provider] || 'Kappa.lol';
+  }
+
+  async function uploadToSelectedProvider(file, onUploadProgress = null, runId = null) {
+    const provider = loadConfig().uploadProvider;
+    if (provider === 'kappa') return uploadToKappa(file, onUploadProgress, runId);
+
+    let endpoint;
+    let fieldName;
+    let headers = { 'Accept': 'application/json' };
+    let appendExtension = true;
+
+    if (provider === 'tubbo') {
+      endpoint = TUBBO_UPLOAD_URL;
+      fieldName = 'image';
+    } else if (provider === 'olrite') {
+      const supportedExtensions = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'mp4', 'webm', 'avi', 'mov'];
+      const extension = fileExtension(file).toLowerCase();
+      if (!supportedExtensions.includes(extension)) {
+        throw new Error('Olrite.lol поддерживает JPG, PNG, GIF, WebP, AVIF, MP4, WebM, AVI и MOV. Измени формат в настройках конвертации или выбери другой хостинг.');
+      }
+      if (file.size > OLRITE_PRESERVED_MAX_BYTES) {
+        throw new Error('Для постоянного хранения Olrite.lol ограничивает размер файла 50 MB. Выбери Tubbo.lol для файлов большего размера.');
+      }
+      endpoint = OLRITE_UPLOAD_URL;
+      fieldName = 'file';
+      headers['X-Olrite-Preserve'] = 'true';
+      appendExtension = false;
+    } else {
+      throw new Error('Выбран неизвестный сервис загрузки.');
+    }
+
+    ensureProcessingRun(runId);
+    logDebug(getUploadProviderLabel(provider) + ' upload start', {
+      name: file.name, size: file.size, type: file.type
+    });
+    const form = new FormData();
+    form.append(fieldName, file, file.name || 'media');
+    const response = await request({
+      method: 'POST',
+      url: endpoint,
+      data: form,
+      timeout: 120000,
+      acceptHttpErrors: true,
+      trackForCancel: true,
+      upload: {
+        onprogress: event => {
+          const loaded = Number(event && event.loaded);
+          const total = Number(event && event.total);
+          if (total > 0 && loaded >= 0 && typeof onUploadProgress === 'function') {
+            onUploadProgress(Math.max(0, Math.min(100, loaded / total * 100)));
+          }
+        }
+      },
+      headers
+    });
+
+    if (response.status < 200 || response.status >= 300) {
+      const detail = String(response.responseText || '').slice(0, 500);
+      throw new Error(getUploadProviderLabel(provider) + ': HTTP ' + response.status + (detail ? ' — ' + detail : ''));
+    }
+
+    const result = parseKappaUploadPayload(response.responseText);
+    if (!result || result.error || result.success === false || !(result.url || result.link)) {
+      const detail = result && result.error ? String(result.error) : '';
+      throw new Error(getUploadProviderLabel(provider) + ' не вернул корректную ссылку на файл.' + (detail ? ' ' + detail : ''));
+    }
+
+    ensureProcessingRun(runId);
+    return {
+      url: normalizeKappaLink(result, file.type || mimeFromFile(file), file.name, endpoint, appendExtension),
+      type: String(result.type || file.type || mimeFromFile(file) || 'application/octet-stream'),
+      name: file.name || 'Медиафайл'
+    };
   }
 
   function getGifDimensions(file) {
@@ -5843,9 +5933,9 @@
     ensureProcessingRun(runId);
     if (!prepared) return false;
     setProgress(65, true);
-    setStatus('Загружаю обработанное медиа на kappa.lol…', 'info', true);
+    setStatus('Загружаю обработанное медиа на ' + getUploadProviderLabel() + '…', 'info', true);
     setProgress(null, true);
-    const uploaded = await uploadToKappa(prepared, percent => {
+    const uploaded = await uploadToSelectedProvider(prepared, percent => {
       setProgress(65 + Math.round(percent * 0.35), true);
     }, runId);
     ensureProcessingRun(runId);
@@ -5895,11 +5985,11 @@
         sourceKey = String(sourceKey || '') + ':editor:' + makeId();
       }
       setProgress(65, true);
-      setStatus('Загружаю «' + (prepared.name || file.name) + '» на kappa.lol…', 'info', true);
+      setStatus('Загружаю «' + (prepared.name || file.name) + '» на ' + getUploadProviderLabel() + '…', 'info', true);
       // Upload byte progress is not consistently exposed by userscript managers,
       // so keep the ring animated rather than showing a fabricated percentage.
       setProgress(null, true);
-      const uploaded = await uploadToKappa(prepared, percent => {
+      const uploaded = await uploadToSelectedProvider(prepared, percent => {
         // Conversion occupies the first 65%; upload occupies the last 35%.
         setProgress(65 + Math.round(percent * 0.35), true);
       }, runId);
@@ -5915,7 +6005,7 @@
         finishProgress(1000);
         return false;
       }
-      setStatus('Готово: ' + (prepared.name || file.name) + ' загружен на kappa.lol.', 'success');
+      setStatus('Готово: ' + (prepared.name || file.name) + ' загружен на ' + getUploadProviderLabel() + '.', 'success');
       finishProgress(1200);
       return true;
     } catch (error) {
@@ -9068,6 +9158,17 @@
             </div>
           </div>
           <div class="twgif-section">
+            <div class="twgif-section-title">Хостинг медиа</div>
+            <label class="twgif-field-label" for="twgif-upload-provider">Сервис загрузки</label>
+            <select id="twgif-upload-provider" class="twgif-input">
+              ${targetOptions(config.uploadProvider, [['kappa','Kappa.lol'],['tubbo','Tubbo.lol'],['olrite','Olrite.lol']])}
+            </select>
+            <div class="twgif-help">Выбранный сервис используется только для новых загрузок. Существующие ссылки не меняются. Tubbo.lol принимает файлы до 100 MiB. Olrite.lol загружает файлы с постоянным хранением (до 50 MB); поддерживаются JPG, PNG, GIF, WebP, AVIF, MP4, WebM, AVI и MOV. При ошибке сервис не переключается автоматически.</div>
+            <div class="twgif-row" style="margin-top:8px">
+              <button id="twgif-save-upload-settings" class="twgif-small-btn twgif-primary" type="button">Сохранить сервис</button>
+            </div>
+          </div>
+          <div class="twgif-section">
             <div class="twgif-section-title">О приложении</div>
             <div class="twgif-help">Версия приложения: <strong>${APP_VERSION}</strong></div>
             <button id="twgif-open-archive" class="twgif-small-btn twgif-archive-open" type="button" title="Открыть архив удалённых медиа">
@@ -9171,6 +9272,11 @@
             : 'Показывается общий счётчик отправок.', 'success');
         });
       }
+      $('#twgif-save-upload-settings').addEventListener('click', () => {
+        const provider = $('#twgif-upload-provider').value;
+        saveConfig({ uploadProvider: provider });
+        setStatus('Сервис загрузки: ' + getUploadProviderLabel(provider) + '.', 'success');
+      });
       $('#twgif-open-archive').addEventListener('click', () => {
         archivePage = 0;
         panelView = 'archive';
