@@ -1,5 +1,20 @@
 # Changelog
 
+## [5.10.1] — 2026-12-25
+
+### Fixed
+- The Twitch gallery trigger is now hidden while Theatre Mode is active, instead of appearing in the theater layout.
+- Theatre Mode detection checks Twitch's player toggle state and known theater-layout classes.
+- The trigger is restored automatically after exiting Theatre Mode. The script also rebinds its state observer when Twitch replaces the player controls during SPA navigation.
+
+### Compatibility
+- No gallery data, settings, upload, conversion, or Gist-sync formats were changed.
+- The trigger's existing behavior in normal chat layout and on other supported platforms is unchanged.
+
+### Verification
+- Full userscript source passed a JavaScript compile-only syntax check.
+- Live Twitch UI behavior could not be exercised in this environment and still needs confirmation in the browser.
+
 ## [5.10.0] — 2026-11-25
 
 ### Added
