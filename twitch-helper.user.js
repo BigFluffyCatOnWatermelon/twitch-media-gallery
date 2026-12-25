@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Media Gallery
 // @namespace    https://github.com/BigFluffyCatOnWatermelon/twitch-media-gallery
-// @version      5.10.0
+// @version      5.10.1
 // @description  Stream media gallery for Twitch, w.tv, Kick and VK Video Live with Telegram post import, HD imports, FFmpeg conversion and Gist gallery sync.
 // @updateURL    https://raw.githubusercontent.com/BigFluffyCatOnWatermelon/twitch-media-gallery/main/twitch-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/BigFluffyCatOnWatermelon/twitch-media-gallery/main/twitch-helper.user.js
@@ -41,7 +41,7 @@
 
   // Shared fallback for preview callbacks that may outlive the editor's local scope.
   let videoReverseDisplayTime = null;
-  const APP_VERSION = '5.10.0';
+  const APP_VERSION = '5.10.1';
   const VERSION = 25;
   const DEFAULT_MAX_WIDTH = 500;
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
@@ -121,6 +121,7 @@
   let syncAgain = false;
   let observer = null;
   let twitchLifecycleObserver = null;
+  let twitchTheaterObserver = null;
   let twitchRecoveryTimer = 0;
   let ensureQueued = false;
   let lastObservedInput = null;
@@ -6154,6 +6155,44 @@
       /^\/[^/]+\/clips?(?:\/|$)/i.test(path);
   }
 
+  function isTwitchTheaterMode() {
+    if (!isTwitchSite()) return false;
+
+    // Twitch exposes the active state through the theater toggle and, depending
+    // on the current player build, through a player/body layout class.
+    if (document.body?.classList.contains('theatre-mode') ||
+        document.body?.classList.contains('theater-mode')) return true;
+
+    const theatreContainers = document.querySelectorAll(
+      '.video-player__container--theatre, .video-player__container--theater'
+    );
+    for (const container of theatreContainers) {
+      if (isTwitchElementRendered(container, 1, 1)) return true;
+    }
+
+    const toggles = document.querySelectorAll(
+      '[data-a-target="player-theatre-mode-button"], ' +
+      'button[aria-label*="theatre" i], button[aria-label*="theater" i]'
+    );
+    for (const toggle of toggles) {
+      if (!isTwitchElementRendered(toggle, 1, 1)) continue;
+      if (toggle.getAttribute('aria-pressed') === 'true') return true;
+      const label = String(toggle.getAttribute('aria-label') || '').toLowerCase();
+      if (/\b(exit|leave)\s+(theatre|theater)\b/i.test(label) ||
+          /выйти.*(?:театр|кинорежим)/i.test(label)) return true;
+    }
+
+    return false;
+  }
+
+  function clearTwitchTheaterTrigger() {
+    if (!isTwitchTheaterMode()) return false;
+    document.getElementById('twgif-trigger')?.remove();
+    activeTrigger = null;
+    activeComposer = null;
+    return true;
+  }
+
   function isWtvSite() {
     return /(^|\.)w\.tv$/i.test(location.hostname);
   }
@@ -7306,7 +7345,7 @@
   }
 
   function getTwitchChatRegion(input = null) {
-    if (!isTwitchSite() || isTwitchRecordingPage()) return null;
+    if (!isTwitchSite() || isTwitchRecordingPage() || isTwitchTheaterMode()) return null;
     const candidates = new Set();
     const selectors = [
       '.Layout-sc-1xcs6mc-0.jUmLZD.stream-chat',
@@ -7853,7 +7892,7 @@
 
   function ensureTrigger() {
     if (isTwitchSite()) {
-      if (clearUnavailableTwitchTrigger()) return false;
+      if (clearUnavailableTwitchTrigger() || clearTwitchTheaterTrigger()) return false;
       const input = getChatInput();
       const region = getTwitchChatRegion(input);
       if (!input && !region) return false;
@@ -9529,12 +9568,36 @@
   }, true);
   // The popup stays fixed where it was opened; only the toolbar icon follows Twitch layout changes.
 
+  function installTwitchTheaterObserver() {
+    if (twitchTheaterObserver) {
+      twitchTheaterObserver.disconnect();
+      twitchTheaterObserver = null;
+    }
+    if (!isTwitchSite() || !document.body) return;
+
+    const nodes = new Set([document.body]);
+    const selector =
+      '[data-a-target="player-theatre-mode-button"], ' +
+      'button[aria-label*="theatre" i], button[aria-label*="theater" i], ' +
+      '.video-player__container, .video-player__container--theatre, .video-player__container--theater';
+    for (const node of document.querySelectorAll(selector)) nodes.add(node);
+
+    twitchTheaterObserver = new MutationObserver(() => scheduleEnsure());
+    for (const node of nodes) {
+      twitchTheaterObserver.observe(node, {
+        attributes: true,
+        attributeFilter: node === document.body ? ['class'] : ['class', 'aria-pressed', 'aria-label']
+      });
+    }
+  }
+
   // Lifecycle watchers recover the toolbar and chat media controls after site SPA updates.
   function installObservers() {
     if (observer) observer.disconnect();
     const target = getChatInput();
 
     if (isTwitchSite()) {
+      installTwitchTheaterObserver();
       // Keep one lightweight document-level observer for Twitch SPA stream changes.
       // Twitch replaces the chat composer itself when switching channels, which
       // would disconnect a local-only observer forever.
@@ -9545,7 +9608,8 @@
           const currentTrigger = document.getElementById('twgif-trigger');
           const relevantSelector =
             '[data-a-target="chat-input"], [data-a-target="chat-input-container"], ' +
-            '[data-a-target="chat-room-component-layout"], .chat-input__buttons-container';
+            '[data-a-target="chat-room-component-layout"], .chat-input__buttons-container, ' +
+            '[data-a-target="player-theatre-mode-button"], .video-player__container--theatre, .video-player__container--theater';
 
           const containsRelevantChatNode = node => {
             if (!node || node.nodeType !== 1) return false;
@@ -9560,9 +9624,18 @@
 
           for (const record of records) {
             if (record.type !== 'childList') continue;
-            // A removed composer or toolbar means Twitch is replacing the chat UI.
-            if (Array.from(record.removedNodes || []).some(containsRelevantChatNode) ||
-                Array.from(record.addedNodes || []).some(containsRelevantChatNode)) {
+            const removedNodes = Array.from(record.removedNodes || []);
+            const addedNodes = Array.from(record.addedNodes || []);
+            const playerSelector =
+              '[data-a-target="player-theatre-mode-button"], .video-player__container, ' +
+              '.video-player__container--theatre, .video-player__container--theater';
+            const containsPlayerNode = node => node?.nodeType === 1 &&
+              (node.matches?.(playerSelector) || Boolean(node.querySelector?.(playerSelector)));
+            const playerChanged = removedNodes.some(containsPlayerNode) || addedNodes.some(containsPlayerNode);
+            const chatChanged = removedNodes.some(containsRelevantChatNode) || addedNodes.some(containsRelevantChatNode);
+            if (playerChanged) installTwitchTheaterObserver();
+            // Twitch replaces the chat composer and sometimes the player controls during SPA updates.
+            if (chatChanged || playerChanged) {
               scheduleEnsure();
               return;
             }
