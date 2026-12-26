@@ -1,5 +1,22 @@
 # Changelog
 
+## [5.10.2] — 2026-12-26
+
+### Fixed
+- Fixed the Twitch gallery fallback button remaining visible over the player after the chat column is collapsed in Theatre Mode.
+- The fallback button is now appended inside the detected Twitch chat subtree instead of `document.body`, so it follows the chat column's transform, clipping, and hidden state.
+- The fallback uses absolute positioning against its actual offset parent and no longer forces its own visibility or opacity over the chat container's state.
+- Removed the blanket Theatre Mode suppression introduced in 5.10.1: when the chat remains open in Theatre Mode, the gallery button remains available; when the chat is collapsed, the button goes away with it.
+
+### Compatibility
+- No gallery data, settings, upload, conversion, or Gist-sync formats were changed.
+- Behavior on Kick, w.tv, and VK Video Live is unchanged.
+
+### Verification
+- Full userscript source passed a JavaScript compile-only syntax check.
+- Static checks confirmed that the fallback is placed inside the chat region and no longer forces visibility.
+- Live Twitch Theatre Mode collapse/expand behavior still requires confirmation in the browser.
+
 ## [5.10.1] — 2026-12-25
 
 ### Fixed
