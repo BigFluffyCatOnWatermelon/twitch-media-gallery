@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Media Gallery
 // @namespace    https://github.com/BigFluffyCatOnWatermelon/twitch-media-gallery
-// @version      5.10.2
+// @version      5.10.3
 // @description  Stream media gallery for Twitch, w.tv, Kick and VK Video Live with Telegram post import, HD imports, FFmpeg conversion and Gist gallery sync.
 // @updateURL    https://raw.githubusercontent.com/BigFluffyCatOnWatermelon/twitch-media-gallery/main/twitch-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/BigFluffyCatOnWatermelon/twitch-media-gallery/main/twitch-helper.user.js
@@ -41,7 +41,7 @@
 
   // Shared fallback for preview callbacks that may outlive the editor's local scope.
   let videoReverseDisplayTime = null;
-  const APP_VERSION = '5.10.2';
+  const APP_VERSION = '5.10.3';
   const VERSION = 25;
   const DEFAULT_MAX_WIDTH = 500;
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
@@ -7030,8 +7030,6 @@
       #twgif-trigger{appearance:none!important;border:0!important;background:transparent!important;color:var(--color-text-base,#efeff1)!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;flex:0 0 32px!important;width:32px!important;min-width:32px!important;height:32px!important;margin:0!important;padding:0!important;align-self:center!important;vertical-align:middle!important;box-sizing:border-box!important;position:fixed!important;left:var(--twgif-trigger-left,0px)!important;top:var(--twgif-trigger-top,0px)!important;z-index:2147482500!important;transform:none!important;border-radius:50%!important;overflow:hidden!important;cursor:pointer!important;line-height:1!important}
       #twgif-trigger.twgif-inline-trigger{position:relative!important;left:auto!important;top:auto!important;z-index:2!important;transform:none!important;align-self:center!important;margin:0 3px!important;border-radius:50%!important}
       #twgif-trigger.twgif-inline-twitch{flex:0 0 32px!important;width:32px!important;min-width:32px!important;height:32px!important}
-      #twgif-trigger.twgif-twitch-chat-fallback{position:absolute!important;background:#18181bcc!important;border:1px solid #9147ff66!important;box-shadow:0 2px 9px #0009!important}
-      #twgif-trigger.twgif-twitch-chat-fallback:hover{background:#252529!important;border-color:#a970ff!important}
       #twgif-trigger.twgif-inline-wtv{flex:0 0 44px!important;width:44px!important;min-width:44px!important;height:44px!important}
       #twgif-trigger.twgif-inline-kick{flex:0 0 32px!important;width:32px!important;min-width:32px!important;height:32px!important}
       #twgif-trigger.twgif-uploading svg{position:relative;z-index:2;transform-origin:center;will-change:transform,opacity,filter;animation:twgif-upload-pulse 1.35s ease-in-out infinite;}
@@ -7352,39 +7350,6 @@
       })[0] || null;
   }
 
-  function positionTwitchFallbackTrigger(button, region = null) {
-    const root = region || getTwitchChatRegion();
-    if (!button || !root || !isTwitchElementRendered(root, 180, 120)) return false;
-
-    button.classList.remove('twgif-inline-trigger', 'twgif-inline-twitch', 'twgif-inline-kick', 'twgif-inline-wtv');
-    button.classList.add('twgif-twitch-chat-fallback');
-
-    // Keep the fallback inside Twitch's actual chat subtree. Appending it to
-    // document.body makes it a viewport-level control, so it remains visible
-    // when Twitch collapses/translates the chat column in Theatre Mode.
-    if (button.parentElement !== root) root.appendChild(button);
-
-    // The fallback is absolutely positioned, but it does not change Twitch's
-    // layout or force a new containing block on Twitch-owned elements. Use the
-    // button's real offsetParent so coordinates remain correct in nested layouts.
-    const chatRect = root.getBoundingClientRect();
-    const offsetParent = button.offsetParent || document.documentElement;
-    const parentRect = offsetParent.getBoundingClientRect();
-    const left = chatRect.right - 44 - parentRect.left +
-      (offsetParent.scrollLeft || 0) - (offsetParent.clientLeft || 0);
-    const top = chatRect.bottom - 44 - parentRect.top +
-      (offsetParent.scrollTop || 0) - (offsetParent.clientTop || 0);
-
-    button.style.setProperty('--twgif-trigger-left', Math.round(left) + 'px');
-    button.style.setProperty('--twgif-trigger-top', Math.round(top) + 'px');
-    // Do not force visibility: hidden/visibility state must inherit from the
-    // chat subtree when Twitch hides it.
-    button.style.removeProperty('display');
-    button.style.removeProperty('visibility');
-    button.style.removeProperty('opacity');
-    return true;
-  }
-
   function getChatRegion(input) {
     if (isTwitchSite()) {
       // Prefer Twitch's actual stream-chat column so the gallery's upper edge
@@ -7521,8 +7486,12 @@
     if (!button || !toolbar || !isTwitchElementRendered(toolbar, 32, 10)) return false;
     if (input && !isTwitchChatComposerVisible(input, toolbar)) return false;
 
+    // Twitch trigger must share the exact chat action row with Chat Settings.
+    // Never position it as a floating/fallback control: when Twitch hides this
+    // row, both controls must inherit the same visibility and layout behavior.
     const settings = findChatSettingsButton(input, toolbar);
-    let slot = settings ? findInlineSlot(settings) : null;
+    if (!settings || !toolbar.contains(settings) || !isTwitchElementRendered(settings, 24, 24)) return false;
+    let slot = findInlineSlot(settings);
     // The settings control can be wrapped in a child container. Constrain the
     // placement to the live chat's own toolbar, never to document.body.
     if (!slot?.parent || !toolbar.contains(slot.parent)) {
@@ -7532,12 +7501,7 @@
         if (branch.parentElement === toolbar) slot = { parent: toolbar, before: branch };
       }
     }
-    if (!slot?.parent || !toolbar.contains(slot.parent)) {
-      const firstControl = Array.from(toolbar.children).find(node =>
-        node !== button && node.isConnected && node.getClientRects().length
-      ) || null;
-      slot = { parent: toolbar, before: firstControl };
-    }
+    if (!slot?.parent || !toolbar.contains(slot.parent) || !slot.before) return false;
 
     if (button.parentElement !== slot.parent || (slot.before && button.nextElementSibling !== slot.before)) {
       if (slot.before && slot.before !== button) slot.parent.insertBefore(button, slot.before);
@@ -7866,28 +7830,43 @@
   function ensureTrigger() {
     if (isTwitchSite()) {
       if (clearUnavailableTwitchTrigger()) return false;
+
       const input = getChatInput();
       const region = getTwitchChatRegion(input);
-      if (!input && !region) return false;
+      const toolbar = getTwitchChatToolbar(input, region);
+      const settings = toolbar ? findChatSettingsButton(input, toolbar) : null;
 
-      if (input) activeComposer = input;
-      else activeComposer = null;
+      // If Twitch has hidden/collapsed the chat, its settings action row is no
+      // longer rendered. Remove any stale trigger instead of leaving a floating
+      // icon behind. The normal chat observer/recovery check will mount it again
+      // when Twitch restores the row.
+      if (!toolbar || !settings || !isTwitchElementRendered(toolbar, 32, 10) ||
+          !isTwitchElementRendered(settings, 24, 24) ||
+          (input && !isTwitchChatComposerVisible(input, toolbar))) {
+        document.getElementById('twgif-trigger')?.remove();
+        activeTrigger = null;
+        activeComposer = null;
+        return false;
+      }
 
+      activeComposer = input || null;
       let button = document.getElementById('twgif-trigger');
       if (!button) button = createTrigger();
       activeTrigger = button;
       syncTriggerUploadIndicator();
 
-      const toolbar = getTwitchChatToolbar(input, region);
-      if (toolbar && mountTwitchTrigger(button, input, toolbar)) {
-        hideDropsToolbarButtons(toolbar);
-        logDebug('Twitch gallery trigger mounted in chat toolbar', { inputFound: Boolean(input) });
-        return true;
+      if (!mountTwitchTrigger(button, input, toolbar)) {
+        button.remove();
+        activeTrigger = null;
+        return false;
       }
 
-      const fallbackMounted = positionTwitchFallbackTrigger(button, region);
-      if (fallbackMounted) logDebug('Twitch gallery trigger mounted in chat fallback position', { inputFound: Boolean(input) });
-      return fallbackMounted;
+      hideDropsToolbarButtons(toolbar);
+      logDebug('Twitch gallery trigger mounted beside chat settings', {
+        inputFound: Boolean(input),
+        settingsFound: true
+      });
+      return true;
     }
 
     const input = getChatInput();
