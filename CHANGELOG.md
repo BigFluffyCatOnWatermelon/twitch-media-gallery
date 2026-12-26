@@ -1,5 +1,23 @@
 # Changelog
 
+## [5.10.3] — 2026-12-26
+
+### Fixed
+- Twitch gallery trigger now mounts only in the same live-chat action row as the native Chat Settings button.
+- Removed the separate floating fallback placement and the approximate "first available toolbar control" placement. If Twitch has hidden or removed the Chat Settings row, the gallery trigger is removed instead of remaining visible elsewhere.
+- The trigger is inserted immediately beside the native settings control, so it inherits the same row layout, collapse, visibility, and responsive behavior.
+- When Twitch restores the chat action row, the existing lifecycle observer/recovery check mounts the trigger again.
+
+### Compatibility
+- No gallery data, settings, upload, conversion, or Gist-sync formats were changed.
+- Kick, w.tv, and VK Video Live placement behavior is unchanged.
+- Twitch layouts without a detectable Chat Settings button intentionally do not show a floating fallback.
+
+### Verification
+- Full userscript source passed a JavaScript compile-only syntax check.
+- Static checks confirmed that Twitch no longer calls or defines the floating fallback and requires the native Chat Settings button before mounting.
+- Live Twitch chat hide/show behavior still requires confirmation in the browser.
+
 ## [5.10.2] — 2026-12-26
 
 ### Fixed
