@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Media Gallery
 // @namespace    https://github.com/BigFluffyCatOnWatermelon/twitch-media-gallery
-// @version      5.10.5
+// @version      5.10.6
 // @description  Stream media gallery for Twitch, w.tv, Kick and VK Video Live with Telegram post import, HD imports, FFmpeg conversion and Gist gallery sync.
 // @updateURL    https://raw.githubusercontent.com/BigFluffyCatOnWatermelon/twitch-media-gallery/main/twitch-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/BigFluffyCatOnWatermelon/twitch-media-gallery/main/twitch-helper.user.js
@@ -41,7 +41,7 @@
 
   // Shared fallback for preview callbacks that may outlive the editor's local scope.
   let videoReverseDisplayTime = null;
-  const APP_VERSION = '5.10.5';
+  const APP_VERSION = '5.10.6';
   const VERSION = 25;
   const DEFAULT_MAX_WIDTH = 500;
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
@@ -2381,7 +2381,10 @@
       : (videoBitrate > 0
         ? ['-b:v', videoBitrate + 'k', '-maxrate', Math.round(videoBitrate * 1.25) + 'k', '-bufsize', (videoBitrate * 2) + 'k']
         : ['-crf', String(videoCrf), '-b:v', '0']);
-    const args = [];
+    // The pinned @ffmpeg/core build is single-threaded. Explicitly cap
+    // decoder/filter/encoder workers: auto-detection can otherwise ask Emscripten
+    // to create pthreads that this core cannot provide on Twitch pages.
+    const args = ['-filter_threads', '1', '-filter_complex_threads', '1'];
     const videoTransformFilters = [];
     const audioTransformFilters = [];
     if (editOptions) {
@@ -2444,9 +2447,10 @@
 
     // When a still image is sent to a video container, create a short 2s clip.
     if (outputIsVideo && sourceIsStillImage) {
-      args.push('-loop', '1', '-framerate', String(videoFps), '-i', inputName, '-t', '2');
+      args.push('-loop', '1', '-framerate', String(videoFps), '-threads', '1', '-i', inputName, '-t', '2');
     } else {
-      args.push('-i', inputName);
+      // This is an input option: it must precede -i to constrain the decoder.
+      args.push('-threads', '1', '-i', inputName);
     }
 
     if (outputFormat === 'gif') {
@@ -2519,6 +2523,17 @@
       );
     }
 
+    // All output codecs must also stay single-threaded in this single-thread core.
+    // The output option is inserted immediately before the output filename.
+    args.splice(args.length - 1, 0, '-threads', '1');
+    logDebug('FFmpeg.wasm transcode options', {
+      input: file.name || inputName,
+      output: outputName,
+      decoderThreads: 1,
+      filterThreads: 1,
+      encoderThreads: 1,
+      args
+    });
     setStatus('FFmpeg.wasm: ' + inputExt.toUpperCase() + ' → ' + outputFormat.toUpperCase() + '…', 'info', true);
     setProgress(null, true);
     const outputBuffer = await new Promise((resolve, reject) => {
@@ -2990,17 +3005,12 @@
     return 'gif';
   }
 
-  function mediaEditHasContentChanges(raw, outputFormat) {
+  function mediaEditHasChanges(raw, outputFormat) {
     const e = normalizeMediaEditOptions(raw), c = e.crop;
     const pingPongChanged = e.loop === true && ['gif', 'webp', 'mp4', 'webm'].includes(outputFormat);
     return c.x > .5 || c.y > .5 || c.w < 99.5 || c.h < 99.5 ||
       (e.duration > 0 && (e.start > .03 || e.end < e.duration - .03)) ||
-      Math.abs(e.speed - 1) > .001 || pingPongChanged;
-  }
-
-  function mediaEditHasChanges(raw, outputFormat) {
-    const e = normalizeMediaEditOptions(raw);
-    return mediaEditHasContentChanges(e, outputFormat) ||
+      Math.abs(e.speed - 1) > .001 || pingPongChanged ||
       Boolean(e.exportSettings && e.exportSettings.isCustom);
   }
 
@@ -5124,33 +5134,7 @@
       ? editorExport.maxWidth : (category === 'video' ? config.compression.videoMaxWidth : config.maxWidth);
     const conversionCompression = editorExport && editorExport.isCustom ? editorExport.compression : config.compression;
     const conversionEnabled = editorExport && editorExport.isCustom ? editorExport.compressEnabled : compressEnabled;
-    try {
-      return await ffmpegMediaToFormat(file, target, conversionWidth, conversionCompression, runId, conversionEnabled, editOptions);
-    } catch (error) {
-      ensureProcessingRun(runId);
-      // If video content itself was edited (trim/crop/speed/ping-pong), never
-      // pretend the edit succeeded by uploading the untouched source. Export-only
-      // preferences, however, must not block an otherwise valid original upload.
-      const contentWasEdited = Boolean(editOptions && mediaEditHasContentChanges(editOptions, target));
-      if (category !== 'video' || target !== 'webp' || contentWasEdited) throw error;
-      const customExport = Boolean(editOptions && editOptions.exportSettings && editOptions.exportSettings.isCustom);
-      logDebug('Video-to-WebP conversion failed; preserving original video for upload', {
-        name: file.name,
-        size: file.size,
-        editorImport: Boolean(suppliedEditOptions),
-        customExport,
-        contentWasEdited,
-        error: error.message || String(error)
-      });
-      setStatus(
-        customExport
-          ? 'Не удалось экспортировать видео в WebP. Загружаю оригинальный MP4; настройки экспорта редактора не применены.'
-          : 'Не удалось конвертировать видео в WebP. Загружаю исходный ролик без изменений.',
-        'warning', true
-      );
-      setProgress(65, true);
-      return file;
-    }
+    return await ffmpegMediaToFormat(file, target, conversionWidth, conversionCompression, runId, conversionEnabled, editOptions);
   }
 
 
