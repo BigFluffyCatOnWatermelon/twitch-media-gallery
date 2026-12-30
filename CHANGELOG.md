@@ -1,5 +1,23 @@
 # Changelog
 
+## [5.10.4] — 2026-12-30
+
+### Fixed
+- Twitch recovery checks no longer append a duplicate "gallery trigger mounted" entry when the trigger is already in its correct Chat Settings position. The entry is recorded only when the trigger is first mounted or its DOM placement changes.
+- Failed automatic video-to-WebP conversion now falls back to uploading the original video, preserving the import instead of aborting it. This fallback is not used when the user requested actual media edits.
+- FFmpeg diagnostics now retain recent stderr messages (excluding routine progress output) and attach them to conversion errors, making the underlying codec/filter failure visible.
+- Removed duplicated FFmpeg failure detail from the displayed error message.
+
+### Compatibility
+- No gallery data, settings, upload-provider, or Gist-sync formats were changed.
+- Twitch recovery behavior remains enabled; only redundant journal entries are suppressed.
+- Explicitly edited media still fails visibly if its requested conversion fails; it is never silently replaced with the unedited original.
+
+### Verification
+- Full userscript source passed a JavaScript compile-only syntax check.
+- Static checks confirmed that routine trigger checks do not log a mount event, video-to-WebP failures preserve the source video when safe, and FFmpeg stderr diagnostics are retained.
+- Browser-side media conversion and upload still require a live import test.
+
 ## [5.10.3] — 2026-12-26
 
 ### Fixed
