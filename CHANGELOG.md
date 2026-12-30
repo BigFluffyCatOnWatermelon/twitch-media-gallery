@@ -1,5 +1,21 @@
 # Changelog
 
+## [5.10.6] — 2026-12-30
+
+### Fixed
+- Fixed FFmpeg.wasm thread creation failures by explicitly setting one decoder thread, one encoder thread, and one thread for both simple and complex filter graphs. The userscript pins the single-thread `@ffmpeg/core` build; leaving FFmpeg auto-threading enabled could make Emscripten attempt unavailable pthread creation on some input streams.
+- Added a per-conversion diagnostic entry showing the exact FFmpeg arguments and the enforced thread limits.
+- Removed the automatic original-file fallback introduced in 5.10.4/5.10.5. A failed export is now reported as a failed export instead of silently uploading media that does not contain the requested editor output.
+
+### Compatibility
+- No gallery data, settings, upload-provider, or Gist-sync formats were changed.
+- Successful exports preserve their selected format, trim, crop, speed, loop, and compression settings.
+
+### Verification
+- Full userscript source passed a JavaScript compile-only syntax check.
+- Static checks confirmed that single-thread limits apply separately to input decoding, filter graphs, and output encoding, and that failed editor exports are no longer replaced with the original file.
+- A live browser export with the user's failing clip is still required to confirm runtime behavior.
+
 ## [5.10.5] — 2026-12-30
 
 ### Fixed
