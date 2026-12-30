@@ -2172,10 +2172,10 @@
           const type = String(data && data.type || '').toLowerCase();
           // Keep useful stderr diagnostics, not the high-volume frame/time progress
           // lines. FFmpeg often prints the actual cause before "Conversion failed!".
-          const isProgressLine = /\\btime\\s*=\\s*\\d+:\\d+:\\d+(?:\\.\\d+)?/i.test(rawMessage) &&
-            /\\b(?:frame|fps|bitrate|speed)\\s*=/i.test(rawMessage);
+          const isProgressLine = /\btime\s*=\s*\d+:\d+:\d+(?:\.\d+)?/i.test(rawMessage) &&
+            /\b(?:frame|fps|bitrate|speed)\s*=/i.test(rawMessage);
           if (rawMessage && !isProgressLine &&
-              (type === 'fferr' || /\\b(error|failed|invalid|unknown decoder|unknown encoder|no such filter|not found)\\b/i.test(rawMessage))) {
+              (type === 'fferr' || /\b(error|failed|invalid|unknown decoder|unknown encoder|no such filter|not found)\b/i.test(rawMessage))) {
             recentDiagnostics.push((type ? '[' + type + '] ' : '') + rawMessage.slice(0, 400));
             if (recentDiagnostics.length > 16) recentDiagnostics.shift();
           }
