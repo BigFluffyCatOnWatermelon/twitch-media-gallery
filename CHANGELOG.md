@@ -1,9 +1,27 @@
 # Changelog
 
+## [5.10.7] — 2026-12-30
+
+### Fixed
+- Upgraded the single-threaded FFmpeg.wasm core from `@ffmpeg/core@0.12.10` (FFmpeg 5.1.4) to `@ffmpeg/core@0.13.0` (FFmpeg 9.0.2), bringing a substantially newer demuxer/decoder/filter stack and broader codec support, including the `libdav1d` AV1 decoder.
+- Await FFmpeg core execution results before checking the exit code or reading output, so the userscript works with both synchronous and asynchronous core execution.
+- Added an `ffprobe` preflight for imported media. The journal now records the detected video codec, profile, pixel format, dimensions, frame rate, and duration; the same summary is attached to conversion errors when available.
+- Kept the explicit one-thread limits as a resource bound, not as a claimed fix for every decoder error.
+
+### Compatibility
+- The FFmpeg cache is version-checked. A cached 0.12.10 core is ignored and replaced with 0.13.0 on the next conversion.
+- Existing upload providers, gallery data, compression settings, and Gist synchronization formats are unchanged.
+
+### Verification
+- Full userscript source passed a JavaScript compile-only syntax check.
+- Static checks confirmed the 0.13.0 core pin, awaited FFmpeg execution, FFprobe metadata extraction, and version-aware cache invalidation.
+- The user's failing MP4 still needs a live browser export test; no runtime success is claimed yet.
+
+
 ## [5.10.6] — 2026-12-30
 
 ### Fixed
-- Fixed FFmpeg.wasm thread creation failures by explicitly setting one decoder thread, one encoder thread, and one thread for both simple and complex filter graphs. The userscript pins the single-thread `@ffmpeg/core` build; leaving FFmpeg auto-threading enabled could make Emscripten attempt unavailable pthread creation on some input streams.
+- Added explicit one-thread limits for decoding, encoding, and filter graphs as a resource bound for the single-threaded core. The user's follow-up log showed that these limits did not resolve the failing video decoder path; the broader FFmpeg core upgrade is documented in 5.10.7.
 - Added a per-conversion diagnostic entry showing the exact FFmpeg arguments and the enforced thread limits.
 - Removed the automatic original-file fallback introduced in 5.10.4/5.10.5. A failed export is now reported as a failed export instead of silently uploading media that does not contain the requested editor output.
 
