@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Media Gallery
 // @namespace    https://github.com/BigFluffyCatOnWatermelon/twitch-media-gallery
-// @version      5.10.3
+// @version      5.10.4
 // @description  Stream media gallery for Twitch, w.tv, Kick and VK Video Live with Telegram post import, HD imports, FFmpeg conversion and Gist gallery sync.
 // @updateURL    https://raw.githubusercontent.com/BigFluffyCatOnWatermelon/twitch-media-gallery/main/twitch-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/BigFluffyCatOnWatermelon/twitch-media-gallery/main/twitch-helper.user.js
@@ -41,7 +41,7 @@
 
   // Shared fallback for preview callbacks that may outlive the editor's local scope.
   let videoReverseDisplayTime = null;
-  const APP_VERSION = '5.10.3';
+  const APP_VERSION = '5.10.4';
   const VERSION = 25;
   const DEFAULT_MAX_WIDTH = 500;
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
@@ -2122,6 +2122,7 @@
     let activeDurationSeconds = 0;
     let lastParsedProgress = 0;
     let recentErrors = [];
+    let recentDiagnostics = [];
 
     function timecodeToSeconds(match) {
       if (!match) return 0;
@@ -2166,11 +2167,21 @@
         const assetInfo = btoa(JSON.stringify({ wasmURL: wasmUrl, workerURL: coreUrl }));
         engine = await self.createFFmpegCore({ mainScriptUrlOrBlob: coreUrl + '#' + assetInfo });
         engine.setLogger(data => {
-          const rawMessage = String(data && data.message || '');
+          const rawMessage = String(data && data.message || '').trim();
           const message = rawMessage.toLowerCase();
+          const type = String(data && data.type || '').toLowerCase();
+          // Keep useful stderr diagnostics, not the high-volume frame/time progress
+          // lines. FFmpeg often prints the actual cause before "Conversion failed!".
+          const isProgressLine = /\\btime\\s*=\\s*\\d+:\\d+:\\d+(?:\\.\\d+)?/i.test(rawMessage) &&
+            /\\b(?:frame|fps|bitrate|speed)\\s*=/i.test(rawMessage);
+          if (rawMessage && !isProgressLine &&
+              (type === 'fferr' || /\\b(error|failed|invalid|unknown decoder|unknown encoder|no such filter|not found)\\b/i.test(rawMessage))) {
+            recentDiagnostics.push((type ? '[' + type + '] ' : '') + rawMessage.slice(0, 400));
+            if (recentDiagnostics.length > 16) recentDiagnostics.shift();
+          }
           if (message && (message.includes('error') || message.includes('failed') || message.includes('invalid') ||
               message.includes('unknown decoder') || message.includes('unknown encoder'))) {
-            recentErrors.push(message);
+            recentErrors.push(rawMessage.slice(0, 400));
             if (recentErrors.length > 8) recentErrors.shift();
           }
           reportProgressFromLog(rawMessage);
@@ -2195,6 +2206,7 @@
       activeDurationSeconds = 0;
       lastParsedProgress = 0;
       recentErrors = [];
+      recentDiagnostics = [];
       let wroteInput = false;
       let wroteOutput = false;
       try {
@@ -2207,8 +2219,9 @@
         const exitCode = Number(ffmpeg.ret);
         ffmpeg.reset();
         if (exitCode !== 0) {
-          const details = recentErrors.slice(-4).join(' | ');
-          throw new Error('FFmpeg завершился с кодом ' + exitCode + (details ? ': ' + details : '. Проверь формат исходного файла.'));
+          // Send the exit code and diagnostics separately to avoid duplicating
+          // the final "Conversion failed!" line in the UI journal.
+          throw new Error('FFmpeg завершился с кодом ' + exitCode + '.');
         }
         const bytes = ffmpeg.FS.readFile(message.outputName);
         wroteOutput = true;
@@ -2220,7 +2233,7 @@
           kind: 'error',
           id,
           message: String(error && error.message || error || 'Неизвестная ошибка FFmpeg.wasm'),
-          details: recentErrors.slice(-4).join(' | ')
+          details: (recentDiagnostics.slice(-8).join(' | ') || recentErrors.slice(-4).join(' | ')).slice(0, 2400)
         });
       } finally {
         try { if (engine && wroteInput) engine.FS.unlink(message.inputName); } catch (_) {}
@@ -5106,7 +5119,23 @@
       ? editorExport.maxWidth : (category === 'video' ? config.compression.videoMaxWidth : config.maxWidth);
     const conversionCompression = editorExport && editorExport.isCustom ? editorExport.compression : config.compression;
     const conversionEnabled = editorExport && editorExport.isCustom ? editorExport.compressEnabled : compressEnabled;
-    return ffmpegMediaToFormat(file, target, conversionWidth, conversionCompression, runId, conversionEnabled, editOptions);
+    try {
+      return await ffmpegMediaToFormat(file, target, conversionWidth, conversionCompression, runId, conversionEnabled, editOptions);
+    } catch (error) {
+      ensureProcessingRun(runId);
+      // A routine video->WebP transcode is an optimization, not a reason to lose
+      // an otherwise valid import. Preserve the source video when that optional
+      // conversion fails; never bypass a conversion requested by actual edits.
+      if (category !== 'video' || target !== 'webp' || editOptions) throw error;
+      logDebug('Video-to-WebP conversion failed; preserving original video for upload', {
+        name: file.name,
+        size: file.size,
+        error: error.message || String(error)
+      });
+      setStatus('Не удалось конвертировать видео в WebP. Загружаю исходный ролик без изменений.', 'warning', true);
+      setProgress(65, true);
+      return file;
+    }
   }
 
 
@@ -7855,6 +7884,12 @@
       activeTrigger = button;
       syncTriggerUploadIndicator();
 
+      // Capture the placement before mounting. The recovery timer calls this
+      // function regularly, but an already-correct trigger is not a new mount.
+      const wasConnected = button.isConnected;
+      const previousParent = button.parentElement;
+      const previousNextSibling = button.nextElementSibling;
+
       if (!mountTwitchTrigger(button, input, toolbar)) {
         button.remove();
         activeTrigger = null;
@@ -7862,10 +7897,16 @@
       }
 
       hideDropsToolbarButtons(toolbar);
-      logDebug('Twitch gallery trigger mounted beside chat settings', {
-        inputFound: Boolean(input),
-        settingsFound: true
-      });
+      const placementChanged = !wasConnected ||
+        previousParent !== button.parentElement ||
+        previousNextSibling !== button.nextElementSibling;
+      if (placementChanged) {
+        logDebug('Twitch gallery trigger mounted beside chat settings', {
+          inputFound: Boolean(input),
+          settingsFound: true,
+          restored: wasConnected
+        });
+      }
       return true;
     }
 
