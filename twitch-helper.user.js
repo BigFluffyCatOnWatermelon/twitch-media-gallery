@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Media Gallery
 // @namespace    https://github.com/BigFluffyCatOnWatermelon/twitch-media-gallery
-// @version      5.10.6
+// @version      5.10.7
 // @description  Stream media gallery for Twitch, w.tv, Kick and VK Video Live with Telegram post import, HD imports, FFmpeg conversion and Gist gallery sync.
 // @updateURL    https://raw.githubusercontent.com/BigFluffyCatOnWatermelon/twitch-media-gallery/main/twitch-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/BigFluffyCatOnWatermelon/twitch-media-gallery/main/twitch-helper.user.js
@@ -41,7 +41,7 @@
 
   // Shared fallback for preview callbacks that may outlive the editor's local scope.
   let videoReverseDisplayTime = null;
-  const APP_VERSION = '5.10.6';
+  const APP_VERSION = '5.10.7';
   const VERSION = 25;
   const DEFAULT_MAX_WIDTH = 500;
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
@@ -55,7 +55,7 @@
   const OLRITE_UPLOAD_URL = 'https://olrite.lol/api/upload';
   const OLRITE_PRESERVED_MAX_BYTES = 50 * 1024 * 1024;
   const GITHUB_API = 'https://api.github.com';
-  const FFMPEG_CORE_VERSION = '0.12.10';
+  const FFMPEG_CORE_VERSION = '0.13.0';
   const FFMPEG_CORE_BASE_URL = `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${FFMPEG_CORE_VERSION}/dist/umd`;
   const FFMPEG_CACHE_DB = 'twgif-ffmpeg-assets-v1';
   const MEDIA_CACHE_DB = 'twgif-gallery-media-v1';
@@ -2123,6 +2123,8 @@
     let lastParsedProgress = 0;
     let recentErrors = [];
     let recentDiagnostics = [];
+    let probeOutput = '';
+    let collectingProbeOutput = false;
 
     function timecodeToSeconds(match) {
       if (!match) return 0;
@@ -2170,6 +2172,10 @@
           const rawMessage = String(data && data.message || '').trim();
           const message = rawMessage.toLowerCase();
           const type = String(data && data.type || '').toLowerCase();
+          if (collectingProbeOutput && type === 'stdout' && rawMessage) {
+            probeOutput += rawMessage + '\n';
+            if (probeOutput.length > 12000) probeOutput = probeOutput.slice(-12000);
+          }
           // Keep useful stderr diagnostics, not the high-volume frame/time progress
           // lines. FFmpeg often prints the actual cause before "Conversion failed!".
           const isProgressLine = /\btime\s*=\s*\d+:\d+:\d+(?:\.\d+)?/i.test(rawMessage) &&
@@ -2214,9 +2220,60 @@
         self.postMessage({ kind: 'status', id, text: 'Обрабатываю медиа через FFmpeg.wasm…' });
         ffmpeg.FS.writeFile(message.inputName, new Uint8Array(message.inputBuffer));
         wroteInput = true;
+
+        // FFmpeg 9's core exposes ffprobe. Read container/codec metadata before
+        // transcoding so decode failures identify the actual input stream.
+        let inputProbe = null;
+        if (typeof ffmpeg.ffprobe === 'function') {
+          try {
+            probeOutput = '';
+            collectingProbeOutput = true;
+            const probeExitCode = Number(await ffmpeg.ffprobe.apply(ffmpeg, [
+              '-v', 'error',
+              '-show_entries',
+              'stream=codec_type,codec_name,profile,pix_fmt,width,height,r_frame_rate,avg_frame_rate:format=duration,size',
+              '-of', 'json',
+              message.inputName
+            ]));
+            collectingProbeOutput = false;
+            ffmpeg.reset();
+            if (probeExitCode === 0) {
+              const parsedProbe = JSON.parse(probeOutput);
+              const videoStream = Array.isArray(parsedProbe.streams)
+                ? parsedProbe.streams.find(stream => stream.codec_type === 'video')
+                : null;
+              if (videoStream) {
+                inputProbe = {
+                  codec: videoStream.codec_name || '',
+                  profile: videoStream.profile || '',
+                  pixelFormat: videoStream.pix_fmt || '',
+                  width: Number(videoStream.width) || 0,
+                  height: Number(videoStream.height) || 0,
+                  frameRate: videoStream.avg_frame_rate || videoStream.r_frame_rate || '',
+                  duration: parsedProbe.format && parsedProbe.format.duration
+                    ? parsedProbe.format.duration : ''
+                };
+                self.postMessage({ kind: 'diagnostic', id, event: 'FFmpeg.wasm input stream', data: inputProbe });
+              }
+            }
+          } catch (probeError) {
+            collectingProbeOutput = false;
+            try { ffmpeg.reset(); } catch (_) {}
+            self.postMessage({
+              kind: 'diagnostic',
+              id,
+              event: 'FFmpeg.wasm input probe failed',
+              data: String(probeError && probeError.message || probeError || 'Unknown probe error')
+            });
+          }
+        }
+
+        // Do not mix probe warnings with the actual transcode failure details.
+        recentErrors = [];
+        recentDiagnostics = [];
         ffmpeg.setTimeout(1200000);
-        ffmpeg.exec.apply(ffmpeg, message.args);
-        const exitCode = Number(ffmpeg.ret);
+        const execResult = await ffmpeg.exec.apply(ffmpeg, message.args);
+        const exitCode = Number.isFinite(Number(execResult)) ? Number(execResult) : Number(ffmpeg.ret);
         ffmpeg.reset();
         if (exitCode !== 0) {
           // Send the exit code and diagnostics separately to avoid duplicating
@@ -2233,7 +2290,10 @@
           kind: 'error',
           id,
           message: String(error && error.message || error || 'Неизвестная ошибка FFmpeg.wasm'),
-          details: (recentDiagnostics.slice(-8).join(' | ') || recentErrors.slice(-4).join(' | ')).slice(0, 2400)
+          details: [
+            inputProbe ? 'Input: ' + JSON.stringify(inputProbe) : '',
+            recentDiagnostics.slice(-8).join(' | ') || recentErrors.slice(-4).join(' | ')
+          ].filter(Boolean).join(' | ').slice(0, 2400)
         });
       } finally {
         try { if (engine && wroteInput) engine.FS.unlink(message.inputName); } catch (_) {}
@@ -2268,6 +2328,8 @@
       if (!pending) return;
       if (message.kind === 'status') {
         pending.onStatus?.(message.text || '');
+      } else if (message.kind === 'diagnostic') {
+        logDebug(message.event || 'FFmpeg.wasm diagnostic', message.data || '');
       } else if (message.kind === 'progress') {
         const ratio = Number(message.progress);
         const source = String(message.source || 'core');
@@ -2381,9 +2443,7 @@
       : (videoBitrate > 0
         ? ['-b:v', videoBitrate + 'k', '-maxrate', Math.round(videoBitrate * 1.25) + 'k', '-bufsize', (videoBitrate * 2) + 'k']
         : ['-crf', String(videoCrf), '-b:v', '0']);
-    // The pinned @ffmpeg/core build is single-threaded. Explicitly cap
-    // decoder/filter/encoder workers: auto-detection can otherwise ask Emscripten
-    // to create pthreads that this core cannot provide on Twitch pages.
+    // Keep decode, filter, and encode work bounded in the single-threaded core.
     const args = ['-filter_threads', '1', '-filter_complex_threads', '1'];
     const videoTransformFilters = [];
     const audioTransformFilters = [];
@@ -5067,8 +5127,8 @@
     }
     if (target === 'keep') return file;
 
-    // Handle animated WebP in the browser. The pinned FFmpeg.wasm 0.12.10 core
-    // is based on FFmpeg 5.1.4 and cannot reliably decode animated WebP input.
+    // Keep animated WebP on the browser-native path to preserve frame timing
+    // and loop metadata independently of the FFmpeg core version.
     if (animatedWebP) {
       if (target !== 'webp') {
         throw new Error('Анимированный WebP нельзя безопасно передать текущей сборке FFmpeg. Для сохранения анимации выбери WebP или «Оставить исходный формат».');
