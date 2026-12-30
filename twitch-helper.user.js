@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Media Gallery
 // @namespace    https://github.com/BigFluffyCatOnWatermelon/twitch-media-gallery
-// @version      5.10.4
+// @version      5.10.5
 // @description  Stream media gallery for Twitch, w.tv, Kick and VK Video Live with Telegram post import, HD imports, FFmpeg conversion and Gist gallery sync.
 // @updateURL    https://raw.githubusercontent.com/BigFluffyCatOnWatermelon/twitch-media-gallery/main/twitch-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/BigFluffyCatOnWatermelon/twitch-media-gallery/main/twitch-helper.user.js
@@ -41,7 +41,7 @@
 
   // Shared fallback for preview callbacks that may outlive the editor's local scope.
   let videoReverseDisplayTime = null;
-  const APP_VERSION = '5.10.4';
+  const APP_VERSION = '5.10.5';
   const VERSION = 25;
   const DEFAULT_MAX_WIDTH = 500;
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
@@ -2990,12 +2990,17 @@
     return 'gif';
   }
 
-  function mediaEditHasChanges(raw, outputFormat) {
+  function mediaEditHasContentChanges(raw, outputFormat) {
     const e = normalizeMediaEditOptions(raw), c = e.crop;
     const pingPongChanged = e.loop === true && ['gif', 'webp', 'mp4', 'webm'].includes(outputFormat);
     return c.x > .5 || c.y > .5 || c.w < 99.5 || c.h < 99.5 ||
       (e.duration > 0 && (e.start > .03 || e.end < e.duration - .03)) ||
-      Math.abs(e.speed - 1) > .001 || pingPongChanged ||
+      Math.abs(e.speed - 1) > .001 || pingPongChanged;
+  }
+
+  function mediaEditHasChanges(raw, outputFormat) {
+    const e = normalizeMediaEditOptions(raw);
+    return mediaEditHasContentChanges(e, outputFormat) ||
       Boolean(e.exportSettings && e.exportSettings.isCustom);
   }
 
@@ -5123,16 +5128,26 @@
       return await ffmpegMediaToFormat(file, target, conversionWidth, conversionCompression, runId, conversionEnabled, editOptions);
     } catch (error) {
       ensureProcessingRun(runId);
-      // A routine video->WebP transcode is an optimization, not a reason to lose
-      // an otherwise valid import. Preserve the source video when that optional
-      // conversion fails; never bypass a conversion requested by actual edits.
-      if (category !== 'video' || target !== 'webp' || editOptions) throw error;
+      // If video content itself was edited (trim/crop/speed/ping-pong), never
+      // pretend the edit succeeded by uploading the untouched source. Export-only
+      // preferences, however, must not block an otherwise valid original upload.
+      const contentWasEdited = Boolean(editOptions && mediaEditHasContentChanges(editOptions, target));
+      if (category !== 'video' || target !== 'webp' || contentWasEdited) throw error;
+      const customExport = Boolean(editOptions && editOptions.exportSettings && editOptions.exportSettings.isCustom);
       logDebug('Video-to-WebP conversion failed; preserving original video for upload', {
         name: file.name,
         size: file.size,
+        editorImport: Boolean(suppliedEditOptions),
+        customExport,
+        contentWasEdited,
         error: error.message || String(error)
       });
-      setStatus('Не удалось конвертировать видео в WebP. Загружаю исходный ролик без изменений.', 'warning', true);
+      setStatus(
+        customExport
+          ? 'Не удалось экспортировать видео в WebP. Загружаю оригинальный MP4; настройки экспорта редактора не применены.'
+          : 'Не удалось конвертировать видео в WebP. Загружаю исходный ролик без изменений.',
+        'warning', true
+      );
       setProgress(65, true);
       return file;
     }
@@ -6006,7 +6021,8 @@
         return false;
       }
       const editorImport = suppliedEditOptions !== undefined && suppliedEditOptions !== null;
-      if (editorImport) {
+      const editorOutputProduced = editorImport && prepared !== file;
+      if (editorOutputProduced) {
         prepared = new File([prepared], makeEditedImportFilename(prepared), {
           type: prepared.type || mimeFromFile(prepared),
           lastModified: Date.now()
