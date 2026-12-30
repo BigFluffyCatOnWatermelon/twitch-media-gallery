@@ -1,5 +1,21 @@
 # Changelog
 
+## [5.10.5] — 2026-12-30
+
+### Fixed
+- Extended the original-video fallback to editor imports when only export/compression preferences were changed and MP4-to-WebP encoding fails. The source MP4 is uploaded with a visible warning that editor export preferences were not applied.
+- Kept the fallback disabled when the editor changed video content through trimming, cropping, speed adjustment, or ping-pong. Such edits still fail visibly rather than silently uploading an unedited source.
+- Avoided adding an "обрезка" suffix to the filename when the editor falls back to the untouched source file.
+
+### Compatibility
+- No gallery data, settings, upload-provider, or Gist-sync formats were changed.
+- Standard imports and successful editor exports retain their existing behavior.
+
+### Verification
+- Full userscript source passed a JavaScript compile-only syntax check.
+- Static checks confirmed that export-only editor settings can fall back to the original video, while content edits cannot.
+- Live editor import and upload still require a browser-side test.
+
 ## [5.10.4] — 2026-12-30
 
 ### Fixed
